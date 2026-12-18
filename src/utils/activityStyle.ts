@@ -29,6 +29,25 @@ export const ACTIVITY_COLORS: Record<string, string> = {
   Workout: '#7b68ee',
   Yoga: '#c084fc',
   WeightTraining: '#4b0082',
+  // Aliased types (see ACTIVITY_ICON_ALIASES) — give them a colour in
+  // the same family as their icon so they don't fall back to brand
+  // orange and read as rides.
+  Handcycle: '#fc4c02',
+  Elliptical: '#a518a3',
+  StairStepper: '#a518a3',
+  Crossfit: '#7b68ee',
+  Pilates: '#c084fc',
+  // Water sports — blues / teals.
+  Kayaking: '#0e9aa7',
+  Canoeing: '#138d72',
+  Rowing: '#1f5fa8',
+  StandUpPaddling: '#22a6c7',
+  Surfing: '#00b4d8',
+  // Snow sports — icy / cool tones.
+  AlpineSki: '#5b9bd5',
+  BackcountrySki: '#4a6fa5',
+  NordicSki: '#7fb8d9',
+  Snowshoe: '#8fa9bf',
 }
 
 export function getActivityColor(type: string | undefined | null): string {
