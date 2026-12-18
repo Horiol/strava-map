@@ -185,7 +185,12 @@ describe('StravaService.fetchAllActivitiesAndCache', () => {
 
     await service.fetchAllActivitiesAndCache({ onProgress })
 
-    expect(onProgress.mock.calls.map((c) => c[0])).toEqual([
+    const calls = onProgress.mock.calls.map((c) => c[0])
+    // Each snapshot carries everything known so far (newest first).
+    expect(calls.map((p) => p.activities.length)).toEqual(calls.map((p) => p.activitiesKnown))
+    expect(
+      calls.map(({ pagesFetched, activitiesKnown }) => ({ pagesFetched, activitiesKnown })),
+    ).toEqual([
       { pagesFetched: 1, activitiesKnown: PAGE_SIZE },
       // Ingestion stops at the short page (3), so page 4 isn't counted.
       { pagesFetched: 3, activitiesKnown: PAGE_SIZE * 2 + 3 },
