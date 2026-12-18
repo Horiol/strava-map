@@ -127,6 +127,9 @@ export class StravaService {
 
       const { access_token, refresh_token, expires_at } = response.data
 
+      // The cache isn't keyed by athlete: drop it so a different athlete
+      // signing in never sees the previous one's activities.
+      this.clearCache()
       this.saveTokenToStorage(access_token)
       localStorage.setItem('strava_refresh_token', refresh_token)
       localStorage.setItem('strava_expires_at', expires_at.toString())
