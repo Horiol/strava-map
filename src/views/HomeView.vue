@@ -258,6 +258,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted, computed } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import ActivityMap from '@/components/ActivityMap.vue'
 import ActivityList from '@/components/ActivityList.vue'
 import ActivityIcon from '@/components/ActivityIcon.vue'
@@ -321,36 +322,19 @@ const authenticateWithStrava = () => {
   window.location.href = authUrl
 }
 
-// Handle OAuth callback
-const handleAuthCallback = async () => {
-  const urlParams = new URLSearchParams(window.location.search)
-  const code = urlParams.get('code')
-  const errorParam = urlParams.get('error')
-
-  if (errorParam) {
-    error.value = `Authentication failed: ${errorParam}`
-    return
+// AuthCallback redirects here with `?auth_error=<message>` when sign-in fails.
+// Read it once, then drop it from the URL so a reload doesn't show it again.
+const route = useRoute()
+const router = useRouter()
+const consumeAuthError = (): string | null => {
+  const raw = route.query.auth_error
+  const message = (Array.isArray(raw) ? raw[0] : raw) ?? null
+  if (raw !== undefined) {
+    const query = { ...route.query }
+    delete query.auth_error
+    router.replace({ query })
   }
-
-  if (code) {
-    try {
-      loading.value = true
-      await stravaService.exchangeCodeForToken(code)
-      isAuthenticated.value = true
-
-      // Clear the code from URL
-      window.history.replaceState({}, document.title, window.location.pathname)
-
-      // Load activities
-      await loadActivities()
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Authentication failed'
-      error.value = message
-      console.error('Auth error:', err)
-    } finally {
-      loading.value = false
-    }
-  }
+  return message
 }
 
 // Load activities from cache or Strava.
@@ -363,7 +347,11 @@ const loadActivities = async (options: GetCachedActivitiesOptions = {}) => {
     activities.value = await stravaService.getCachedActivities({
       ...options,
       onProgress: (progress) => {
-        syncProgress.value = progress
+        // Fill the map and list progressively while the sync runs. Fires
+        // once with the cached activities (pagesFetched 0) and then at most
+        // once per page batch, each time with a fresh sorted snapshot.
+        activities.value = progress.activities
+        if (progress.pagesFetched > 0) syncProgress.value = progress
       },
     })
   } catch (err) {
@@ -371,7 +359,8 @@ const loadActivities = async (options: GetCachedActivitiesOptions = {}) => {
     error.value = message
     if (message.includes('Authentication failed')) {
       isAuthenticated.value = false
-      stravaService.logout()
+      activities.value = []
+      await stravaService.logout()
     }
   } finally {
     loading.value = false
@@ -400,8 +389,8 @@ const handleActivitySelected = (activity: StravaActivity) => {
 }
 
 // Handle logout
-const handleLogout = () => {
-  stravaService.logout()
+const handleLogout = async () => {
+  await stravaService.logout()
   isAuthenticated.value = false
   activities.value = []
   selectedActivity.value = null
@@ -434,12 +423,11 @@ const filteredActivities = computed(() => {
 onMounted(async () => {
   checkAuthStatus()
 
-  // Handle OAuth callback if present
-  if (window.location.search.includes('code=') || window.location.search.includes('error=')) {
-    await handleAuthCallback()
-  } else if (isAuthenticated.value) {
-    await loadActivities()
-  }
+  const authError = consumeAuthError()
+  // loadActivities() resets `error` synchronously, so start it before showing the auth error.
+  const initialLoad = isAuthenticated.value ? loadActivities() : undefined
+  if (authError) error.value = authError
+  await initialLoad
 })
 </script>
 

@@ -1,5 +1,6 @@
 import axios, { type AxiosInstance } from 'axios'
 import { createStravaClient, type RateLimitInfo } from './stravaClient'
+import { clearActivityCache, readActivityCache, writeActivityCache } from './activityCache'
 
 const STRAVA_AUTH_URL = 'https://www.strava.com/oauth/authorize'
 const STRAVA_TOKEN_URL = 'https://www.strava.com/oauth/token'
@@ -50,6 +51,12 @@ export interface SyncProgress {
   pagesFetched: number
   /** Total activities currently known (including cached). */
   activitiesKnown: number
+  /**
+   * Snapshot of every activity known so far (cached + fetched), sorted
+   * newest-first. A fresh array on every call, so callers can assign it
+   * straight into reactive state to render the sync progressively.
+   */
+  activities: StravaActivity[]
 }
 
 export interface GetCachedActivitiesOptions {
@@ -66,8 +73,6 @@ export interface GetCachedActivitiesOptions {
 export class StravaService {
   private config: StravaConfig
   private accessToken: string | null = null
-  private activitiesCacheKey = 'strava_activities_cache'
-  private activitiesCacheTimeKey = 'strava_activities_cache_time'
   private cacheTTL = 60 * 60 // 1 hour
 
   private client: AxiosInstance
@@ -127,6 +132,9 @@ export class StravaService {
 
       const { access_token, refresh_token, expires_at } = response.data
 
+      // The cache isn't keyed by athlete: drop it so a different athlete
+      // signing in never sees the previous one's activities.
+      this.clearCache()
       this.saveTokenToStorage(access_token)
       localStorage.setItem('strava_refresh_token', refresh_token)
       localStorage.setItem('strava_expires_at', expires_at.toString())
@@ -201,9 +209,9 @@ export class StravaService {
     return !!this.accessToken
   }
 
-  public logout(): void {
-    this.clearCache()
+  public async logout(): Promise<void> {
     this.clearTokenFromStorage()
+    await this.clearCache()
   }
 
   // ---------------------------------------------------------------
@@ -293,14 +301,13 @@ export class StravaService {
 
     const { forceRefresh = false, forceIncremental = false, onProgress } = options
 
-    const cached = this.loadCachedActivities()
-    const cacheTimeStr = localStorage.getItem(this.activitiesCacheTimeKey)
+    const { activities: cached, syncedAt } = await readActivityCache()
     const now = Math.floor(Date.now() / 1000)
 
-    if (!forceRefresh && !forceIncremental && cacheTimeStr && cached.length > 0) {
-      const cacheAge = now - parseInt(cacheTimeStr, 10)
-      if (Number.isFinite(cacheAge) && cacheAge < this.cacheTTL) {
-        return cached
+    if (!forceRefresh && !forceIncremental && syncedAt != null && cached.length > 0) {
+      const cacheAge = now - syncedAt
+      if (cacheAge < this.cacheTTL) {
+        return sortNewestFirst(cached)
       }
     }
 
@@ -327,6 +334,14 @@ export class StravaService {
    *   3. As soon as any page inside a batch comes back with
    *      `< SYNC_PAGE_SIZE` items we stop processing the rest of the
    *      batch and don't dispatch the next one.
+   *
+   * `onProgress` fires once with `existing` (if any) before the first
+   * request, then once per probe/batch with a sorted snapshot, so the UI
+   * can fill in progressively.
+   *
+   * Persistence: a full sync (no `afterTimestamp`) replaces the cache with
+   * the merged result; an incremental sync only writes the activities it
+   * fetched.
    */
   public async fetchAllActivitiesAndCache(
     params: {
@@ -338,6 +353,7 @@ export class StravaService {
     const { afterTimestamp, existing = [], onProgress } = params
 
     const byId = new Map<number, StravaActivity>(existing.map((a) => [a.id, a]))
+    const fetched: StravaActivity[] = []
     let pagesFetched = 0
 
     const ingest = (pageItems: StravaActivity[]) => {
@@ -345,14 +361,23 @@ export class StravaService {
       for (const activity of pageItems) {
         if (activity.start_latlng) {
           byId.set(activity.id, activity)
+          fetched.push(activity)
         }
       }
     }
 
+    const report = () => {
+      if (!onProgress) return
+      const activities = sortNewestFirst(Array.from(byId.values()))
+      onProgress({ pagesFetched, activitiesKnown: activities.length, activities })
+    }
+
+    if (existing.length > 0) report()
+
     let page = 1
     const probe = await this.getActivities(page, SYNC_PAGE_SIZE, afterTimestamp)
     ingest(probe)
-    onProgress?.({ pagesFetched, activitiesKnown: byId.size })
+    report()
     page += 1
 
     let done = probe.length < SYNC_PAGE_SIZE
@@ -372,46 +397,19 @@ export class StravaService {
         }
       }
 
-      onProgress?.({ pagesFetched, activitiesKnown: byId.size })
+      report()
       page += SYNC_CONCURRENCY
     }
 
-    const merged = Array.from(byId.values()).sort(
-      (a, b) => new Date(b.start_date).getTime() - new Date(a.start_date).getTime(),
-    )
+    const merged = sortNewestFirst(Array.from(byId.values()))
 
-    this.writeCache(merged)
+    const fullSync = afterTimestamp == null
+    await writeActivityCache(fullSync ? merged : fetched, { replace: fullSync })
     return merged
   }
 
-  private loadCachedActivities(): StravaActivity[] {
-    try {
-      const raw = localStorage.getItem(this.activitiesCacheKey)
-      if (!raw) return []
-      const parsed = JSON.parse(raw)
-      return Array.isArray(parsed) ? (parsed as StravaActivity[]) : []
-    } catch {
-      return []
-    }
-  }
-
-  private writeCache(activities: StravaActivity[]): void {
-    try {
-      localStorage.setItem(this.activitiesCacheKey, JSON.stringify(activities))
-      localStorage.setItem(
-        this.activitiesCacheTimeKey,
-        Math.floor(Date.now() / 1000).toString(),
-      )
-    } catch (error) {
-      // Most likely a QuotaExceededError on localStorage. Don't crash
-      // the sync — warn and continue; subsequent syncs will retry.
-      console.warn('[Strava] Failed to write activities cache', error)
-    }
-  }
-
-  private clearCache(): void {
-    localStorage.removeItem(this.activitiesCacheKey)
-    localStorage.removeItem(this.activitiesCacheTimeKey)
+  private clearCache(): Promise<void> {
+    return clearActivityCache()
   }
 
   private newestStartDate(activities: StravaActivity[]): number | undefined {
@@ -426,4 +424,16 @@ export class StravaService {
     // the activity we're anchoring on.
     return Math.floor(newest / 1000) + 1
   }
+}
+
+/**
+ * Sort activities newest-first. Parses each `start_date` once
+ * (decorate-sort-undecorate) instead of twice per comparison, which
+ * matters when re-sorting a few thousand activities on every sync batch.
+ */
+function sortNewestFirst(activities: StravaActivity[]): StravaActivity[] {
+  return activities
+    .map((activity) => ({ activity, t: Date.parse(activity.start_date) || 0 }))
+    .sort((a, b) => b.t - a.t)
+    .map(({ activity }) => activity)
 }

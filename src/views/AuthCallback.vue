@@ -1,96 +1,43 @@
 <script setup lang="ts">
-import { Capacitor } from '@capacitor/core'
-import { useRouter } from 'vue-router'
 import { onMounted } from 'vue'
+import { useRoute, useRouter, type LocationQueryValue } from 'vue-router'
 import { stravaConfig } from '@/config/strava'
 import { StravaService } from '@/services/strava'
 
+const route = useRoute()
 const router = useRouter()
 const stravaService = new StravaService(stravaConfig)
 
+const firstQueryValue = (value: LocationQueryValue | LocationQueryValue[] | undefined) =>
+  (Array.isArray(value) ? value[0] : value) ?? null
+
+// Send the user back home, optionally with an error that HomeView shows as a toast.
+const finish = (authError?: string) =>
+  router.replace(authError ? { path: '/', query: { auth_error: authError } } : { path: '/' })
+
 onMounted(async () => {
-  const urlParams = new URLSearchParams(window.location.search)
-  const code = urlParams.get('code')
+  // Strava redirects with `?error=access_denied` when the user cancels the consent screen.
+  const stravaError = firstQueryValue(route.query.error)
+  if (stravaError) {
+    await finish(`Authentication failed: ${stravaError}`)
+    return
+  }
 
-  console.log('AuthCallback component mounted')
-  console.log('URL search params:', window.location.search)
-  console.log('Authorization code:', code)
-  console.log('Is native platform:', Capacitor.isNativePlatform())
-  console.log('User agent:', navigator.userAgent)
+  const code = firstQueryValue(route.query.code)
+  if (!code) {
+    await finish('Authentication failed: no authorization code received from Strava')
+    return
+  }
 
-  if (code) {
+  try {
     await stravaService.exchangeCodeForToken(code)
-    router.push('/')
-    // if (Capacitor.isNativePlatform()) {
-    //   router.push('/');
-    // } else {
-    //   console.log('Authorization code received in browser');
-    //   tryOpenNativeApp(code);
-    // }
-  } else {
-    console.error('No authorization code found in URL')
-    setTimeout(() => {
-      router.push('/')
-    }, 2000)
+  } catch (err) {
+    await finish(err instanceof Error ? err.message : 'Authentication failed')
+    return
   }
+
+  await finish()
 })
-
-const tryOpenNativeApp = (code: string) => {
-  const isAndroid = /Android/i.test(navigator.userAgent)
-  const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent)
-
-  if (isAndroid || isIOS) {
-    console.log('Mobile browser detected, attempting to open native app')
-
-    // Try to open the native app
-    const nativeUrl = `stravamap://auth/callback?code=${code}`
-
-    // Create a hidden iframe to attempt app launch
-    const iframe = document.createElement('iframe')
-    iframe.style.display = 'none'
-    iframe.src = nativeUrl
-    document.body.appendChild(iframe)
-
-    // Fallback timer - if app doesn't open, continue with web flow
-    const fallbackTimer = setTimeout(() => {
-      console.log('Native app not available, continuing with web flow')
-      handleWebAuth(code)
-      document.body.removeChild(iframe)
-    }, 2500)
-
-    // If the page loses focus, assume app opened successfully
-    const handleVisibilityChange = () => {
-      if (document.hidden) {
-        console.log('Page hidden, app likely opened')
-        clearTimeout(fallbackTimer)
-        document.removeEventListener('visibilitychange', handleVisibilityChange)
-      }
-    }
-
-    document.addEventListener('visibilitychange', handleVisibilityChange)
-
-    // Additional fallback for older browsers
-    window.addEventListener(
-      'blur',
-      () => {
-        clearTimeout(fallbackTimer)
-      },
-      { once: true },
-    )
-  } else {
-    // Desktop browser - just handle web auth
-    console.log('Desktop browser detected')
-    handleWebAuth(code)
-  }
-}
-
-const handleWebAuth = (code: string) => {
-  console.log('Handling web authentication with code:', code)
-  // Redirect to home page after processing
-  setTimeout(() => {
-    router.push('/')
-  }, 1500)
-}
 </script>
 
 <template>
