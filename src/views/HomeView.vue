@@ -363,7 +363,11 @@ const loadActivities = async (options: GetCachedActivitiesOptions = {}) => {
     activities.value = await stravaService.getCachedActivities({
       ...options,
       onProgress: (progress) => {
-        syncProgress.value = progress
+        // Fill the map and list progressively while the sync runs. Fires
+        // once with the cached activities (pagesFetched 0) and then at most
+        // once per page batch, each time with a fresh sorted snapshot.
+        activities.value = progress.activities
+        if (progress.pagesFetched > 0) syncProgress.value = progress
       },
     })
   } catch (err) {
@@ -371,7 +375,8 @@ const loadActivities = async (options: GetCachedActivitiesOptions = {}) => {
     error.value = message
     if (message.includes('Authentication failed')) {
       isAuthenticated.value = false
-      stravaService.logout()
+      activities.value = []
+      await stravaService.logout()
     }
   } finally {
     loading.value = false
@@ -400,8 +405,8 @@ const handleActivitySelected = (activity: StravaActivity) => {
 }
 
 // Handle logout
-const handleLogout = () => {
-  stravaService.logout()
+const handleLogout = async () => {
+  await stravaService.logout()
   isAuthenticated.value = false
   activities.value = []
   selectedActivity.value = null
