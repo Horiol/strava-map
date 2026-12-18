@@ -206,12 +206,12 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref, onMounted, defineAsyncComponent } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
-import ActivityMap from '@/components/ActivityMap.vue'
 import ActivityList from '@/components/ActivityList.vue'
 import ActivityIcon from '@/components/ActivityIcon.vue'
+import MapPlaceholder from '@/components/MapPlaceholder.vue'
 import type { StravaActivity } from '@/services/strava'
 import { useAuthStore } from '@/stores/auth'
 import { useActivitiesStore } from '@/stores/activities'
@@ -219,6 +219,13 @@ import { useActivityQuerySync } from '@/composables/useActivityQuerySync'
 import { getActivityColor } from '@/utils/activityStyle'
 import { useIsMobile } from '@/composables/useMediaQuery'
 import { formatNumber } from '@/utils/format'
+
+// Leaflet (JS + CSS) lives in its own chunk, so the logged-out hero never loads it.
+const ActivityMap = defineAsyncComponent({
+  loader: () => import('@/components/ActivityMap.vue'),
+  loadingComponent: MapPlaceholder,
+  delay: 0,
+})
 
 const authFeatures = [
   {
