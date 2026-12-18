@@ -103,82 +103,93 @@
       </li>
     </ul>
 
-    <ul v-else-if="filteredActivities.length > 0" ref="listEl" class="activity-items">
-      <li v-for="activity in filteredActivities" :key="activity.id">
-        <div
-          class="activity-card"
-          :class="{ selected: selectedActivity === activity.id }"
-          :data-activity-id="activity.id"
-          :style="{ '--activity-color': getActivityColor(activity.type) }"
-          role="button"
-          tabindex="0"
-          :aria-pressed="selectedActivity === activity.id"
-          @click="$emit('activitySelected', activity)"
-          @keydown.enter.prevent="$emit('activitySelected', activity)"
-          @keydown.space.prevent="$emit('activitySelected', activity)"
+    <div v-else-if="filteredActivities.length > 0" ref="listEl" class="activity-items virtual">
+      <ul class="virtual-list" :style="{ height: `${totalSize}px` }">
+        <li
+          v-for="{ activity, row } in virtualRows"
+          :key="activity.id"
+          :ref="measureRow"
+          :data-index="row.index"
+          class="virtual-row"
+          :style="{ transform: `translateY(${row.start}px)` }"
+          :aria-setsize="filteredActivities.length"
+          :aria-posinset="row.index + 1"
         >
-          <span class="card-icon" :title="activity.type">
-            <ActivityIcon :type="activity.type" :size="20" decorative />
-          </span>
+          <div
+            class="activity-card"
+            :class="{ selected: selectedActivity === activity.id }"
+            :data-activity-id="activity.id"
+            :style="{ '--activity-color': getActivityColor(activity.type) }"
+            role="button"
+            tabindex="0"
+            :aria-pressed="selectedActivity === activity.id"
+            @click="$emit('activitySelected', activity)"
+            @keydown.enter.prevent="$emit('activitySelected', activity)"
+            @keydown.space.prevent="$emit('activitySelected', activity)"
+          >
+            <span class="card-icon" :title="activity.type">
+              <ActivityIcon :type="activity.type" :size="20" decorative />
+            </span>
 
-          <div class="card-body">
-            <div class="card-top">
-              <h3 class="activity-name">{{ activity.name }}</h3>
-              <a
-                :href="`https://www.strava.com/activities/${activity.id}`"
-                target="_blank"
-                rel="noopener noreferrer"
-                class="strava-link"
-                :aria-label="`Open ${activity.name} on Strava`"
-                title="Open on Strava"
-                @click.stop
-                @keydown.stop
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="2"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
+            <div class="card-body">
+              <div class="card-top">
+                <h3 class="activity-name">{{ activity.name }}</h3>
+                <a
+                  :href="`https://www.strava.com/activities/${activity.id}`"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="strava-link"
+                  :aria-label="`Open ${activity.name} on Strava`"
+                  title="Open on Strava"
+                  @click.stop
+                  @keydown.stop
                 >
-                  <path d="M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6" />
-                  <path d="M11 13l9 -9" />
-                  <path d="M15 4h5v5" />
-                </svg>
-              </a>
-            </div>
-            <p class="card-meta">
-              <span class="card-type">{{ humanizeType(activity.type) }}</span>
-              <span aria-hidden="true">·</span>
-              <time :datetime="activity.start_date">{{ formatDate(activity.start_date) }}</time>
-            </p>
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M12 6h-6a2 2 0 0 0 -2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-6" />
+                    <path d="M11 13l9 -9" />
+                    <path d="M15 4h5v5" />
+                  </svg>
+                </a>
+              </div>
+              <p class="card-meta">
+                <span class="card-type">{{ humanizeType(activity.type) }}</span>
+                <span aria-hidden="true">·</span>
+                <time :datetime="activity.start_date">{{ formatDate(activity.start_date) }}</time>
+              </p>
 
-            <dl class="card-stats">
-              <div class="card-stat">
-                <dt>Distance</dt>
-                <dd>{{ formatDistance(activity.distance, 2) }}</dd>
-              </div>
-              <div class="card-stat">
-                <dt>Time</dt>
-                <dd>{{ formatDuration(activity.moving_time) }}</dd>
-              </div>
-              <div class="card-stat">
-                <dt>{{ formatSpeedOrPace(activity.average_speed, activity.type).label }}</dt>
-                <dd>{{ formatSpeedOrPace(activity.average_speed, activity.type).value }}</dd>
-              </div>
-              <div v-if="activity.total_elevation_gain > 0" class="card-stat">
-                <dt>Elev.</dt>
-                <dd>{{ formatElevation(activity.total_elevation_gain) }}</dd>
-              </div>
-            </dl>
+              <dl class="card-stats">
+                <div class="card-stat">
+                  <dt>Distance</dt>
+                  <dd>{{ formatDistance(activity.distance, 2) }}</dd>
+                </div>
+                <div class="card-stat">
+                  <dt>Time</dt>
+                  <dd>{{ formatDuration(activity.moving_time) }}</dd>
+                </div>
+                <div class="card-stat">
+                  <dt>{{ formatSpeedOrPace(activity.average_speed, activity.type).label }}</dt>
+                  <dd>{{ formatSpeedOrPace(activity.average_speed, activity.type).value }}</dd>
+                </div>
+                <div v-if="activity.total_elevation_gain > 0" class="card-stat">
+                  <dt>Elev.</dt>
+                  <dd>{{ formatElevation(activity.total_elevation_gain) }}</dd>
+                </div>
+              </dl>
+            </div>
           </div>
-        </div>
-      </li>
-    </ul>
+        </li>
+      </ul>
+    </div>
 
     <div v-else-if="activities.length === 0 && !loading" class="empty-state">
       <span class="empty-icon" aria-hidden="true">
@@ -212,7 +223,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, ref, watch, type ComponentPublicInstance } from 'vue'
+import { useVirtualizer } from '@tanstack/vue-virtual'
 import type { StravaActivity } from '@/services/strava'
 import { formatDate } from '@/utils/date'
 import {
@@ -247,6 +259,40 @@ const emit = defineEmits<{
 }>()
 
 const listEl = ref<HTMLElement | null>(null)
+
+/** Vertical padding / gap of the scroll container, in px (mirrors --space-2 and the 2px gap). */
+const LIST_PADDING = 8
+const ROW_GAP = 2
+
+// Only the cards in (and just around) the viewport are rendered. Card heights vary (the elevation
+// stat is optional and stats can wrap), so rows are measured after render via `measureElement`.
+const virtualizer = useVirtualizer(
+  computed(() => ({
+    count: props.filteredActivities.length,
+    getScrollElement: () => listEl.value,
+    estimateSize: () => 96,
+    getItemKey: (index: number) => props.filteredActivities[index]?.id ?? index,
+    overscan: 6,
+    gap: ROW_GAP,
+    paddingStart: LIST_PADDING,
+    paddingEnd: LIST_PADDING,
+    scrollPaddingStart: LIST_PADDING,
+    scrollPaddingEnd: LIST_PADDING,
+  })),
+)
+
+const totalSize = computed(() => virtualizer.value.getTotalSize())
+
+const virtualRows = computed(() =>
+  virtualizer.value.getVirtualItems().flatMap((row) => {
+    const activity = props.filteredActivities[row.index]
+    return activity ? [{ row, activity }] : []
+  }),
+)
+
+const measureRow = (el: Element | ComponentPublicInstance | null) => {
+  if (el instanceof Element) virtualizer.value.measureElement(el)
+}
 
 const selectedType = computed({
   get: () => props.selectedType,
@@ -290,14 +336,19 @@ const resetFilters = () => {
   searchQuery.value = ''
 }
 
-// Keep the selected card visible when selection comes from the map.
+// A different filter means a different list: start again from the top.
+watch([() => props.selectedType, () => props.searchQuery], () => {
+  virtualizer.value.scrollToOffset(0)
+})
+
+// Keep the selected card visible when selection comes from the map. The card may not be rendered
+// yet, so scroll by index rather than querying the DOM.
 watch(
   () => props.selectedActivity,
-  async (id) => {
+  (id) => {
     if (id == null) return
-    await nextTick()
-    const card = listEl.value?.querySelector<HTMLElement>(`[data-activity-id="${id}"]`)
-    card?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    const index = props.filteredActivities.findIndex((activity) => activity.id === id)
+    if (index >= 0) virtualizer.value.scrollToIndex(index, { align: 'auto' })
   },
 )
 </script>
@@ -542,6 +593,24 @@ watch(
   flex-direction: column;
   gap: 2px;
   overscroll-behavior: contain;
+}
+
+.activity-items.virtual {
+  display: block;
+  padding: 0 var(--space-2);
+}
+
+.virtual-list {
+  position: relative;
+  width: 100%;
+  list-style: none;
+}
+
+.virtual-row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
 }
 
 .activity-card {

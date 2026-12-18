@@ -1,5 +1,6 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
+import { Capacitor } from '@capacitor/core'
 
 import App from './App.vue'
 import router from './router'
@@ -18,3 +19,9 @@ app.use(createPinia())
 app.use(router)
 
 app.mount('#app')
+
+// Native shells receive the OAuth redirect as a deep link; the web build
+// doesn't need the listener (or the @capacitor/app chunk).
+if (Capacitor.isNativePlatform()) {
+  void import('./capacitor-deeplink')
+}
