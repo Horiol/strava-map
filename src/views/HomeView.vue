@@ -257,7 +257,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ActivityMap from '@/components/ActivityMap.vue'
 import ActivityList from '@/components/ActivityList.vue'
@@ -307,6 +307,24 @@ const panelInset = 380 + 16 * 2
 // Filter state
 const selectedType = ref('')
 const searchQuery = ref('')
+
+// The input stays bound to `searchQuery`; filtering uses a debounced copy
+// so typing doesn't re-filter the list and redraw the map on every key.
+const SEARCH_DEBOUNCE_MS = 150
+const debouncedSearchQuery = ref('')
+let searchDebounceTimer: ReturnType<typeof setTimeout> | undefined
+watch(searchQuery, (value) => {
+  clearTimeout(searchDebounceTimer)
+  // Clearing the search applies immediately.
+  if (!value.trim()) {
+    debouncedSearchQuery.value = value
+    return
+  }
+  searchDebounceTimer = setTimeout(() => {
+    debouncedSearchQuery.value = value
+  }, SEARCH_DEBOUNCE_MS)
+})
+onUnmounted(() => clearTimeout(searchDebounceTimer))
 
 // Initialize Strava service
 const stravaService = new StravaService(stravaConfig)
@@ -401,22 +419,29 @@ const handleLogout = async () => {
 // `@media (max-width: 768px)` rules via `useMediaQuery`.
 const isMobile = useIsMobile()
 
-// Filter activities based on type and search query
+// Newest first. Sorts a copy (never the reactive source) and only re-runs
+// when the activities themselves change, not on every filter change.
+const sortedActivities = computed(() =>
+  [...activities.value].sort(
+    (a, b) => new Date(b.start_date).getTime() - new Date(a.start_date).getTime(),
+  ),
+)
+
+// Filter activities based on type and search query. `filter` keeps the
+// sorted order.
 const filteredActivities = computed(() => {
-  let filtered = activities.value
+  let filtered = sortedActivities.value
 
   if (selectedType.value) {
     filtered = filtered.filter((activity) => activity.type === selectedType.value)
   }
 
-  if (searchQuery.value.trim()) {
-    const query = searchQuery.value.toLowerCase().trim()
+  if (debouncedSearchQuery.value.trim()) {
+    const query = debouncedSearchQuery.value.toLowerCase().trim()
     filtered = filtered.filter((activity) => activity.name.toLowerCase().includes(query))
   }
 
-  return filtered.sort(
-    (a, b) => new Date(b.start_date).getTime() - new Date(a.start_date).getTime(),
-  )
+  return filtered
 })
 
 // Initialize app

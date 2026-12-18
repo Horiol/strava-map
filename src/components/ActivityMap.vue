@@ -114,6 +114,8 @@ const ROUTE_STYLE = { weight: 3, opacity: 0.8 }
 const ROUTE_DIMMED = { weight: 2.5, opacity: 0.3 }
 const ROUTE_HOVER = { weight: 5, opacity: 1 }
 const ROUTE_SELECTED = { weight: 5, opacity: 1 }
+/** Douglas-Peucker tolerance in screen px: fewer vertices when zoomed out. */
+const ROUTE_SMOOTH_FACTOR = 1.5
 
 interface Props {
   activities: StravaActivity[]
@@ -136,13 +138,30 @@ const emit = defineEmits<{
 
 const prefersDark = useMediaQuery('(prefers-color-scheme: dark)')
 
+/**
+ * Layers built for one activity. Entries are created the first time an
+ * activity is shown and reused across filter changes, so each route is
+ * decoded and built once (rebuilt only if its route, type or start point
+ * changes).
+ */
+interface RouteEntry {
+  /** Latest activity object for this id; read by handlers and popups. */
+  activity: StravaActivity
+  signature: string
+  polyline: L.Polyline | null
+  marker: L.Marker | null
+}
+
 const mapContainer: Ref<HTMLElement | null> = ref(null)
 let map: L.Map | null = null
 let tileLayer: L.TileLayer | null = null
 let labelLayer: L.TileLayer | null = null
 let activityLayers: L.LayerGroup | null = null
+let markerLayer: L.LayerGroup | null = null
 let selectionLayer: L.LayerGroup | null = null
-const polylinesById = new Map<number, L.Polyline>()
+const routesById = new Map<number, RouteEntry>()
+/** Ids of the activities currently on the map. */
+let visibleIds = new Set<number>()
 let allBounds: L.LatLngBounds | null = null
 
 const fitPadding = () => ({
@@ -159,6 +178,10 @@ const initializeMap = () => {
     zoomControl: false,
     minZoom: 3,
     maxBounds: L.latLngBounds(L.latLng(-90, -180), L.latLng(90, 180)),
+    // One <canvas> for all routes instead of one SVG <path> each. A small
+    // hit tolerance keeps thin routes easy to hover and tap.
+    preferCanvas: true,
+    renderer: L.canvas({ tolerance: 3 }),
   })
 
   L.control.zoom({ position: 'bottomright' }).addTo(map)
@@ -186,6 +209,8 @@ const initializeMap = () => {
 
   activityLayers = L.layerGroup().addTo(map)
   selectionLayer = L.layerGroup().addTo(map)
+  markerLayer = L.layerGroup()
+  if (mapStore.showMarkers) markerLayer.addTo(map)
 
   // Clicking empty map clears the current selection.
   map.on('click', () => {
@@ -238,81 +263,142 @@ const baseStyleFor = (activityId: number) => {
   return activityId === props.selectedActivity ? ROUTE_SELECTED : ROUTE_DIMMED
 }
 
-const addActivitiesToMap = (moveBounds = true) => {
-  if (!map || !activityLayers) return
+const routeSignature = (activity: StravaActivity) =>
+  `${activity.type}|${activity.map?.summary_polyline ?? ''}|${activity.start_latlng?.join(',') ?? ''}`
 
-  activityLayers.clearLayers()
-  polylinesById.clear()
-  allBounds = null
-
-  if (props.activities.length === 0) {
-    selectionLayer?.clearLayers()
-    return
+const createPolyline = (entry: RouteEntry): L.Polyline | null => {
+  const { activity } = entry
+  if (!activity.map?.summary_polyline) return null
+  try {
+    // Decoded once per activity: the entry (and this polyline) is reused
+    // until the encoded route changes.
+    const coordinates = decodePolyline(activity.map.summary_polyline)
+    if (coordinates.length === 0) return null
+    const polyline = L.polyline(coordinates, {
+      color: getActivityColor(activity.type),
+      lineCap: 'round',
+      lineJoin: 'round',
+      smoothFactor: ROUTE_SMOOTH_FACTOR,
+      ...baseStyleFor(activity.id),
+    })
+    // Lazy content: the popup HTML is only built when the popup opens.
+    polyline.bindPopup(() => activityPopup(entry.activity), popupOptions)
+    polyline.on('click', (event) => {
+      L.DomEvent.stopPropagation(event)
+      emit('activitySelected', entry.activity)
+    })
+    polyline.on('mouseover', () => {
+      if (entry.activity.id !== props.selectedActivity) polyline.setStyle(ROUTE_HOVER)
+    })
+    polyline.on('mouseout', () => {
+      polyline.setStyle(baseStyleFor(entry.activity.id))
+    })
+    return polyline
+  } catch (error) {
+    console.warn('Error decoding polyline for activity:', activity.id, error)
+    return null
   }
+}
 
+const createMarker = (entry: RouteEntry): L.Marker | null => {
+  const { activity } = entry
+  if (!activity.start_latlng || activity.start_latlng.length !== 2) return null
+  const [lat, lng] = activity.start_latlng
+  const marker = L.marker([lat, lng], {
+    icon: L.divIcon({
+      className: 'activity-start-marker',
+      html: `<div class="marker-content" style="background-color: ${getActivityColor(activity.type)}">
+                <svg class="marker-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${getActivityIconSvgMarkup(activity.type)}</svg>
+              </div>`,
+      iconSize: [26, 26],
+      iconAnchor: [13, 13],
+    }),
+  })
+  marker.bindPopup(() => activityPopup(entry.activity), popupOptions)
+  marker.on('click', (event) => {
+    L.DomEvent.stopPropagation(event)
+    emit('activitySelected', entry.activity)
+  })
+  return marker
+}
+
+/** Take an entry's layers off the map. */
+const hideEntry = (entry: RouteEntry) => {
+  if (entry.polyline) activityLayers?.removeLayer(entry.polyline)
+  if (entry.marker) markerLayer?.removeLayer(entry.marker)
+}
+
+/**
+ * Return the cached entry for an activity, building it on first use or
+ * when its route/type/start changed. `fresh` entries are not on the map.
+ */
+const getEntry = (activity: StravaActivity): { entry: RouteEntry; fresh: boolean } => {
+  const cached = routesById.get(activity.id)
+  if (cached) {
+    if (cached.activity === activity) return { entry: cached, fresh: false }
+    const signature = routeSignature(activity)
+    if (signature === cached.signature) {
+      cached.activity = activity
+      return { entry: cached, fresh: false }
+    }
+    if (visibleIds.has(activity.id)) hideEntry(cached)
+  }
+  const entry: RouteEntry = {
+    activity,
+    signature: routeSignature(activity),
+    polyline: null,
+    marker: null,
+  }
+  entry.polyline = createPolyline(entry)
+  entry.marker = createMarker(entry)
+  routesById.set(activity.id, entry)
+  return { entry, fresh: true }
+}
+
+const computeBounds = () => {
   const bounds = L.latLngBounds([])
+  visibleIds.forEach((id) => {
+    const entry = routesById.get(id)
+    if (!entry) return
+    if (entry.polyline) bounds.extend(entry.polyline.getBounds())
+    if (mapStore.showMarkers && entry.marker) bounds.extend(entry.marker.getLatLng())
+  })
+  allBounds = bounds.isValid() ? bounds : null
+}
 
-  props.activities.forEach((activity) => {
+/**
+ * Sync the map with `props.activities`. Only routes that appeared or
+ * disappeared are added or removed; layers already on the map stay.
+ */
+const syncActivities = (moveBounds = true) => {
+  if (!map || !activityLayers || !markerLayer) return
+
+  const nextIds = new Set<number>()
+  for (const activity of props.activities) {
     try {
-      if (mapStore.showMarkers && activity.start_latlng && activity.start_latlng.length === 2) {
-        const [lat, lng] = activity.start_latlng
-        const startMarker = L.marker([lat, lng], {
-          icon: L.divIcon({
-            className: 'activity-start-marker',
-            html: `<div class="marker-content" style="background-color: ${getActivityColor(activity.type)}">
-                      <svg class="marker-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${getActivityIconSvgMarkup(activity.type)}</svg>
-                    </div>`,
-            iconSize: [26, 26],
-            iconAnchor: [13, 13],
-          }),
-        })
-        startMarker.bindPopup(activityPopup(activity), popupOptions)
-        startMarker.on('click', (event) => {
-          L.DomEvent.stopPropagation(event)
-          emit('activitySelected', activity)
-        })
-        activityLayers?.addLayer(startMarker)
-        bounds.extend([lat, lng])
-      }
-
-      if (activity.map && activity.map.summary_polyline) {
-        try {
-          const coordinates = decodePolyline(activity.map.summary_polyline)
-          if (coordinates.length > 0) {
-            const polyline = L.polyline(coordinates, {
-              color: getActivityColor(activity.type),
-              lineCap: 'round',
-              lineJoin: 'round',
-              ...baseStyleFor(activity.id),
-            })
-            polyline.bindPopup(activityPopup(activity), popupOptions)
-            polyline.on('click', (event) => {
-              L.DomEvent.stopPropagation(event)
-              emit('activitySelected', activity)
-            })
-            polyline.on('mouseover', () => {
-              if (activity.id !== props.selectedActivity) polyline.setStyle(ROUTE_HOVER)
-            })
-            polyline.on('mouseout', () => {
-              polyline.setStyle(baseStyleFor(activity.id))
-            })
-            activityLayers?.addLayer(polyline)
-            polylinesById.set(activity.id, polyline)
-            bounds.extend(polyline.getBounds())
-          }
-        } catch (error) {
-          console.warn('Error decoding polyline for activity:', activity.id, error)
+      const { entry, fresh } = getEntry(activity)
+      nextIds.add(activity.id)
+      if (fresh || !visibleIds.has(activity.id)) {
+        if (entry.polyline) {
+          entry.polyline.setStyle(baseStyleFor(activity.id))
+          activityLayers.addLayer(entry.polyline)
         }
+        if (entry.marker) markerLayer.addLayer(entry.marker)
       }
     } catch (error) {
       console.error('Error processing activity:', activity.id, error)
     }
-  })
-
-  if (bounds.isValid()) {
-    allBounds = bounds
-    if (moveBounds) map.fitBounds(bounds, fitPadding())
   }
+
+  visibleIds.forEach((id) => {
+    if (nextIds.has(id)) return
+    const entry = routesById.get(id)
+    if (entry) hideEntry(entry)
+  })
+  visibleIds = nextIds
+
+  computeBounds()
+  if (moveBounds && allBounds) map.fitBounds(allBounds, fitPadding())
 
   applySelectionStyles()
 }
@@ -324,15 +410,22 @@ const fitAll = () => {
 }
 
 /**
- * Restyle every route for the current selection: selected route on
- * top with a light casing, everything else dimmed.
+ * Restyle every visible route for the current selection: selected route
+ * on top with a light casing, everything else dimmed. The canvas renderer
+ * draws in layer order, so the casing is added last and the selected
+ * route is then brought in front of it. Reordering (instead of moving the
+ * route to another group) keeps an open popup on that route open.
  */
 const applySelectionStyles = () => {
   selectionLayer?.clearLayers()
-  polylinesById.forEach((polyline, id) => polyline.setStyle(baseStyleFor(id)))
 
+  visibleIds.forEach((id) => routesById.get(id)?.polyline?.setStyle(baseStyleFor(id)))
+
+  const selectedId = props.selectedActivity
   const selected =
-    props.selectedActivity != null ? polylinesById.get(props.selectedActivity) : undefined
+    selectedId != null && visibleIds.has(selectedId)
+      ? routesById.get(selectedId)?.polyline
+      : undefined
   if (selected && selectionLayer) {
     const casing = L.polyline(selected.getLatLngs() as L.LatLng[], {
       color: prefersDark.value ? '#0b0d10' : '#ffffff',
@@ -340,33 +433,25 @@ const applySelectionStyles = () => {
       opacity: 0.9,
       lineCap: 'round',
       lineJoin: 'round',
+      smoothFactor: ROUTE_SMOOTH_FACTOR,
       interactive: false,
     })
     selectionLayer.addLayer(casing)
     // Draw the selected route above the casing.
-    activityLayers?.removeLayer(selected)
-    selectionLayer.addLayer(selected)
+    selected.bringToFront()
   }
 }
 
 const highlightActivity = (activityId: number | null) => {
   if (!map || !activityLayers) return
 
-  // Return any previously selected route to the main layer before
-  // restyling so z-ordering stays consistent.
-  polylinesById.forEach((polyline) => {
-    if (selectionLayer?.hasLayer(polyline)) {
-      selectionLayer.removeLayer(polyline)
-      activityLayers?.addLayer(polyline)
-    }
-  })
   applySelectionStyles()
 
   if (activityId == null) return
   const activity = props.activities.find((a) => a.id === activityId)
   if (!activity) return
 
-  const polyline = polylinesById.get(activityId)
+  const polyline = visibleIds.has(activityId) ? routesById.get(activityId)?.polyline : undefined
   if (polyline) {
     map.flyToBounds(polyline.getBounds(), { ...fitPadding(), maxZoom: 16, duration: 0.8 })
     return
@@ -379,13 +464,13 @@ const highlightActivity = (activityId: number | null) => {
   }
 }
 
-// Watch for activities changes
+// The activities array is replaced (never mutated) on data and filter
+// changes, so a shallow watcher is enough.
 watch(
   () => props.activities,
   () => {
-    addActivitiesToMap()
+    syncActivities()
   },
-  { deep: true },
 )
 
 watch(
@@ -395,10 +480,14 @@ watch(
   },
 )
 
+// Markers live in their own group: toggling only adds/removes the group.
 watch(
   () => mapStore.showMarkers,
-  () => {
-    addActivitiesToMap(false)
+  (show) => {
+    if (!map || !markerLayer) return
+    if (show) map.addLayer(markerLayer)
+    else map.removeLayer(markerLayer)
+    computeBounds()
   },
 )
 
@@ -412,7 +501,7 @@ watch(prefersDark, (dark) => {
 onMounted(() => {
   initializeMap()
   if (props.activities.length > 0) {
-    addActivitiesToMap()
+    syncActivities()
   }
 })
 
@@ -421,6 +510,8 @@ onUnmounted(() => {
     map.remove()
     map = null
   }
+  routesById.clear()
+  visibleIds = new Set()
 })
 </script>
 
