@@ -503,6 +503,8 @@ onMounted(() => {
   if (props.activities.length > 0) {
     syncActivities()
   }
+  // The map is loaded lazily, so data and a selection may already be there.
+  if (props.selectedActivity != null) highlightActivity(props.selectedActivity)
 })
 
 onUnmounted(() => {

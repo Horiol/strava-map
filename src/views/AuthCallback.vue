@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { onMounted } from 'vue'
 import { useRoute, useRouter, type LocationQueryValue } from 'vue-router'
-import { stravaConfig } from '@/config/strava'
-import { StravaService } from '@/services/strava'
+import { useAuthStore } from '@/stores/auth'
 
 const route = useRoute()
 const router = useRouter()
-const stravaService = new StravaService(stravaConfig)
+const authStore = useAuthStore()
 
 const firstQueryValue = (value: LocationQueryValue | LocationQueryValue[] | undefined) =>
   (Array.isArray(value) ? value[0] : value) ?? null
@@ -30,7 +29,7 @@ onMounted(async () => {
   }
 
   try {
-    await stravaService.exchangeCodeForToken(code)
+    await authStore.handleCallback(code)
   } catch (err) {
     await finish(err instanceof Error ? err.message : 'Authentication failed')
     return
