@@ -1,55 +1,4 @@
 <template>
-  <Teleport to=".header-right">
-    <div v-if="isAuthenticated" class="auth-controls">
-      <button
-        @click="handleRefresh"
-        class="header-button icon-only refresh-button"
-        :class="{ spinning: loading }"
-        :disabled="loading"
-        :title="loading ? 'Syncing…' : 'Sync new activities'"
-        :aria-label="loading ? 'Syncing activities' : 'Sync new activities'"
-        type="button"
-      >
-        <svg
-          viewBox="0 0 24 24"
-          width="18"
-          height="18"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-          focusable="false"
-        >
-          <path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4" />
-          <path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" />
-        </svg>
-      </button>
-      <button @click="handleLogout" class="header-button logout-button" type="button">
-        <svg
-          viewBox="0 0 24 24"
-          width="16"
-          height="16"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-          focusable="false"
-        >
-          <path
-            d="M14 8v-2a2 2 0 0 0 -2 -2h-7a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h7a2 2 0 0 0 2 -2v-2"
-          />
-          <path d="M9 12h12l-3 -3" />
-          <path d="M18 15l3 -3" />
-        </svg>
-        <span class="logout-label">Log out</span>
-      </button>
-    </div>
-  </Teleport>
-
   <Transition name="toast">
     <div v-if="error" class="error-toast" role="alert">
       <svg
@@ -115,7 +64,7 @@
         </p>
 
         <button
-          @click="authenticateWithStrava"
+          @click="authStore.login()"
           class="auth-button large"
           :disabled="loading"
           type="button"
@@ -178,10 +127,10 @@
         <ActivityMap
           :activities="filteredActivities"
           :loading="loading && activities.length === 0"
-          :selected-activity="selectedActivity"
+          :selected-activity="selectedActivityId"
           :inset-left="isMobile ? 0 : panelInset"
           @activity-selected="handleActivitySelected"
-          @selection-cleared="selectedActivity = null"
+          @selection-cleared="activitiesStore.clearSelection()"
         />
 
         <Transition name="pill">
@@ -209,7 +158,7 @@
         <ActivityList
           :activities="activities"
           :filtered-activities="filteredActivities"
-          :selected-activity="selectedActivity"
+          :selected-activity="selectedActivityId"
           :loading="loading"
           v-model:selected-type="selectedType"
           v-model:search-query="searchQuery"
@@ -257,18 +206,16 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
+import { ref, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { storeToRefs } from 'pinia'
 import ActivityMap from '@/components/ActivityMap.vue'
 import ActivityList from '@/components/ActivityList.vue'
 import ActivityIcon from '@/components/ActivityIcon.vue'
-import {
-  StravaService,
-  type StravaActivity,
-  type GetCachedActivitiesOptions,
-  type SyncProgress,
-} from '@/services/strava'
-import { stravaConfig } from '@/config/strava'
+import type { StravaActivity } from '@/services/strava'
+import { useAuthStore } from '@/stores/auth'
+import { useActivitiesStore } from '@/stores/activities'
+import { useActivityQuerySync } from '@/composables/useActivityQuerySync'
 import { getActivityColor } from '@/utils/activityStyle'
 import { useIsMobile } from '@/composables/useMediaQuery'
 import { formatNumber } from '@/utils/format'
@@ -291,54 +238,32 @@ const authFeatures = [
   },
 ]
 
-// App state
-const activities = ref<StravaActivity[]>([])
-const selectedActivity = ref<number | null>(null)
-const loading = ref(false)
-const isAuthenticated = ref(false)
+const authStore = useAuthStore()
+const activitiesStore = useActivitiesStore()
+const { isAuthenticated } = storeToRefs(authStore)
+const {
+  activities,
+  filteredActivities,
+  selectedActivityId,
+  loading,
+  error,
+  syncLabel,
+  selectedType,
+  searchQuery,
+} = storeToRefs(activitiesStore)
+
+// Filters and selection <-> `?type=…&q=…&activity=…`.
+useActivityQuerySync()
+
 const showMobileList = ref(false)
-const error = ref<string | null>(null)
-const syncProgress = ref<SyncProgress | null>(null)
 
 // Left inset of the floating panel on desktop, so the map frames
 // routes in the visible area instead of behind the panel.
 const panelInset = 380 + 16 * 2
 
-// Filter state
-const selectedType = ref('')
-const searchQuery = ref('')
-
-// The input stays bound to `searchQuery`; filtering uses a debounced copy
-// so typing doesn't re-filter the list and redraw the map on every key.
-const SEARCH_DEBOUNCE_MS = 150
-const debouncedSearchQuery = ref('')
-let searchDebounceTimer: ReturnType<typeof setTimeout> | undefined
-watch(searchQuery, (value) => {
-  clearTimeout(searchDebounceTimer)
-  // Clearing the search applies immediately.
-  if (!value.trim()) {
-    debouncedSearchQuery.value = value
-    return
-  }
-  searchDebounceTimer = setTimeout(() => {
-    debouncedSearchQuery.value = value
-  }, SEARCH_DEBOUNCE_MS)
-})
-onUnmounted(() => clearTimeout(searchDebounceTimer))
-
-// Initialize Strava service
-const stravaService = new StravaService(stravaConfig)
-
-// Check authentication status
-const checkAuthStatus = () => {
-  isAuthenticated.value = stravaService.isAuthenticated()
-}
-
-// Handle Strava authentication
-const authenticateWithStrava = () => {
-  const authUrl = stravaService.getAuthUrl()
-  window.location.href = authUrl
-}
+// Reactive mobile breakpoint — stays in sync with the
+// `@media (max-width: 768px)` rules via `useMediaQuery`.
+const isMobile = useIsMobile()
 
 // AuthCallback redirects here with `?auth_error=<message>` when sign-in fails.
 // Read it once, then drop it from the URL so a reload doesn't show it again.
@@ -355,102 +280,20 @@ const consumeAuthError = (): string | null => {
   return message
 }
 
-// Load activities from cache or Strava.
-const loadActivities = async (options: GetCachedActivitiesOptions = {}) => {
-  if (!isAuthenticated.value) return
-  try {
-    loading.value = true
-    error.value = null
-    syncProgress.value = null
-    activities.value = await stravaService.getCachedActivities({
-      ...options,
-      onProgress: (progress) => {
-        // Fill the map and list progressively while the sync runs. Fires
-        // once with the cached activities (pagesFetched 0) and then at most
-        // once per page batch, each time with a fresh sorted snapshot.
-        activities.value = progress.activities
-        if (progress.pagesFetched > 0) syncProgress.value = progress
-      },
-    })
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to load activities'
-    error.value = message
-    if (message.includes('Authentication failed')) {
-      isAuthenticated.value = false
-      activities.value = []
-      await stravaService.logout()
-    }
-  } finally {
-    loading.value = false
-    syncProgress.value = null
-  }
-}
-
-const syncLabel = computed(() => {
-  if (!loading.value) return null
-  if (syncProgress.value) {
-    return `Syncing · ${formatNumber(syncProgress.value.activitiesKnown)} activities`
-  }
-  return activities.value.length > 0 ? 'Checking for new activities…' : 'Syncing with Strava…'
-})
-
-// Warm refresh: bypass the cache TTL and fetch only activities newer
-// than the newest one we already have (incremental sync).
-const handleRefresh = () => loadActivities({ forceIncremental: true })
-
-// Handle activity selection
 const handleActivitySelected = (activity: StravaActivity) => {
-  selectedActivity.value = activity.id
+  activitiesStore.select(activity.id)
   if (isMobile.value) {
     showMobileList.value = false
   }
 }
 
-// Handle logout
-const handleLogout = async () => {
-  await stravaService.logout()
-  isAuthenticated.value = false
-  activities.value = []
-  selectedActivity.value = null
-  error.value = null
-}
-
-// Reactive mobile breakpoint — stays in sync with the
-// `@media (max-width: 768px)` rules via `useMediaQuery`.
-const isMobile = useIsMobile()
-
-// Newest first. Sorts a copy (never the reactive source) and only re-runs
-// when the activities themselves change, not on every filter change.
-const sortedActivities = computed(() =>
-  [...activities.value].sort(
-    (a, b) => new Date(b.start_date).getTime() - new Date(a.start_date).getTime(),
-  ),
-)
-
-// Filter activities based on type and search query. `filter` keeps the
-// sorted order.
-const filteredActivities = computed(() => {
-  let filtered = sortedActivities.value
-
-  if (selectedType.value) {
-    filtered = filtered.filter((activity) => activity.type === selectedType.value)
-  }
-
-  if (debouncedSearchQuery.value.trim()) {
-    const query = debouncedSearchQuery.value.toLowerCase().trim()
-    filtered = filtered.filter((activity) => activity.name.toLowerCase().includes(query))
-  }
-
-  return filtered
-})
-
 // Initialize app
 onMounted(async () => {
-  checkAuthStatus()
+  authStore.syncAuthState()
 
   const authError = consumeAuthError()
-  // loadActivities() resets `error` synchronously, so start it before showing the auth error.
-  const initialLoad = isAuthenticated.value ? loadActivities() : undefined
+  // load() resets `error` synchronously, so start it before showing the auth error.
+  const initialLoad = isAuthenticated.value ? activitiesStore.load() : undefined
   if (authError) error.value = authError
   await initialLoad
 })
@@ -462,23 +305,6 @@ onMounted(async () => {
   min-height: 0;
   position: relative;
   overflow: hidden;
-}
-
-/* ---------------- Header controls ---------------- */
-.auth-controls {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.refresh-button.spinning svg {
-  animation: refresh-spin 1s linear infinite;
-}
-
-@keyframes refresh-spin {
-  to {
-    transform: rotate(360deg);
-  }
 }
 
 /* ---------------- Error toast ---------------- */
@@ -920,15 +746,6 @@ onMounted(async () => {
 }
 
 @media (max-width: 768px) {
-  .logout-label {
-    display: none;
-  }
-
-  .logout-button {
-    width: 36px;
-    padding: 0;
-  }
-
   .auth-prompt {
     padding: var(--space-5) var(--space-4);
     align-items: flex-start;

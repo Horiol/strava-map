@@ -20,13 +20,17 @@
           <span class="app-title"> Activity<span class="app-title-accent">Map</span> </span>
         </RouterLink>
         <div class="header-right">
-          <!-- Header slot: filled by individual views via <Teleport>. -->
+          <HeaderActions />
         </div>
       </div>
     </header>
     <RouterView />
   </div>
 </template>
+
+<script setup lang="ts">
+import HeaderActions from '@/components/HeaderActions.vue'
+</script>
 
 <style>
 .app {
@@ -101,7 +105,7 @@
   gap: var(--space-2);
 }
 
-/* Shared header button look — used by teleported view controls. */
+/* Shared header button look — used by HeaderActions. */
 .header-button {
   display: inline-flex;
   align-items: center;
